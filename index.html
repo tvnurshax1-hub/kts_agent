@@ -259,18 +259,22 @@ const FIELDS = [
 ];
 
 // ============================================================
-// TELEGRAM BOT BILAN ALOQA (card_id, saqlash, "Tahrirlashni tugatish")
+// TELEGRAM BOT BILAN ALOQA
 // ============================================================
-
-// MUHIM: shu manzilni o'z bot serveringizning ochiq (public) HTTP manziliga
-// almashtiring (masalan, ngrok yoki VPS domeni). Bot config.py'dagi
-// WEBHOOK_HOST/WEBHOOK_PORT shu server uchun sozlanadi.
-const API_BASE_URL = "https://YOUR-BOT-SERVER-DOMAIN";
+// MUHIM: bu yerda hech qanday tashqi server/manzil YO'Q. Barcha aloqa
+// Telegram'ning o'zi orqali ishlaydi:
+//   - card_id, KTS, FISH — bot tomonidan URL parametrlarida yuboriladi
+//     (fetch/server kerak emas, sahifa ularni to'g'ridan-to'g'ri o'qiydi)
+//   - tanlangan qiymatlar — Telegram.WebApp.sendData() orqali botga
+//     to'g'ridan-to'g'ri xabar sifatida yetkaziladi
 
 const urlParams = new URLSearchParams(window.location.search);
 const CARD_ID = urlParams.get("card_id");
+const CTX_KTS = urlParams.get("kts");
+const CTX_FISH = urlParams.get("fish");
 
 const SELECTIONS = { ulitsa: null, tip: null, reag: null, vskr: null };
+const inTelegram = !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
 
 function updateFinishBar(){
   const bar = document.getElementById("finishBar");
@@ -283,64 +287,42 @@ function updateFinishBar(){
     : `${filled}/4 майдон танланди.`;
 }
 
-async function loadCardContext(){
+function showCardContext(){
   const ctxBox = document.getElementById("cardContext");
   const missingBox = document.getElementById("cardContextMissing");
   if (!CARD_ID){
     missingBox.style.display = "block";
     return;
   }
-  try{
-    const res = await fetch(`${API_BASE_URL}/api/card/${encodeURIComponent(CARD_ID)}`);
-    const data = await res.json();
-    if (data.ok){
-      document.getElementById("ctxKts").textContent = data.kts_number || "\u2014";
-      document.getElementById("ctxFish").textContent = data.fish || "\u2014";
-      ctxBox.style.display = "block";
-      // avval tanlangan qiymatlar bo'lsa, qayta ochilganda ko'rsatamiz
-      if (data.edit){
-        Object.keys(SELECTIONS).forEach(k => {
-          if (data.edit[k]) SELECTIONS[k] = data.edit[k];
-        });
-      }
-    }
-  } catch(e){
-    // server javob bermasa ham qidiruv ishlayveradi, faqat kontekst ko'rsatilmaydi
-    console.warn("Karta konteksti yuklanmadi:", e);
-  }
+  document.getElementById("ctxKts").textContent = CTX_KTS || "\u2014";
+  document.getElementById("ctxFish").textContent = CTX_FISH || "\u2014";
+  ctxBox.style.display = "block";
   updateFinishBar();
 }
 
-async function finishEditing(){
+function finishEditing(){
   const btn = document.getElementById("finishBtn");
   if (!CARD_ID){
     alert("card_id yo'q \u2014 bu sahifa Telegram tugmasi orqali ochilishi kerak.");
     return;
   }
+  if (!inTelegram){
+    alert("Bu tugma faqat Telegram ilovasi ichida (Web App sifatida) ishlaydi. Iltimos, sahifani botdagi \u201c\ud83d\udcdd Tahrirlashni ochish\u201d tugmasi orqali oching.");
+    return;
+  }
   btn.disabled = true;
   btn.textContent = "\u23f3 Yuborilmoqda...";
   try{
-    const res = await fetch(`${API_BASE_URL}/api/save-edit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ card_id: CARD_ID, ...SELECTIONS }),
-    });
-    const data = await res.json();
-    if (data.ok){
-      btn.textContent = "\u2705 Yuborildi";
-      btn.classList.add("sent");
-      if (window.Telegram && window.Telegram.WebApp){
-        window.Telegram.WebApp.close();
-      }
-    } else {
-      btn.disabled = false;
-      btn.textContent = "\u2705 Tahrirlashni tugatish";
-      alert("Xatolik: " + (data.error || "noma'lum"));
-    }
+    // Telegram'ning o'zi bu ma'lumotni botga "web_app_data" xabari
+    // sifatida yetkazadi — hech qanday tashqi server kerak emas.
+    window.Telegram.WebApp.sendData(JSON.stringify({ card_id: CARD_ID, ...SELECTIONS }));
+    btn.textContent = "\u2705 Yuborildi";
+    btn.classList.add("sent");
+    window.Telegram.WebApp.close();
   } catch(e){
     btn.disabled = false;
     btn.textContent = "\u2705 Tahrirlashni tugatish";
-    alert("Serverga ulanib bo'lmadi: " + e);
+    alert("Yuborib bo'lmadi: " + e);
   }
 }
 
@@ -491,7 +473,7 @@ document.getElementById("finishBtn").addEventListener("click", finishEditing);
 if (window.Telegram && window.Telegram.WebApp){
   window.Telegram.WebApp.ready();
 }
-loadCardContext();
+showCardContext();
 </script>
 </body>
 </html>
