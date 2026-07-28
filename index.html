@@ -218,6 +218,65 @@
   .finish-btn:hover{filter:brightness(1.08);}
   .finish-btn:disabled{opacity:.5;cursor:not-allowed;}
   .finish-btn.sent{background:var(--muted-2);}
+
+  .fallback-panel{
+    display:none;
+    margin-top:14px;
+    background:var(--panel);
+    border:1px solid var(--amber-dim);
+    border-radius:12px;
+    padding:14px 16px;
+  }
+  .fallback-panel.show{display:block;}
+  .fallback-title{
+    font-family:var(--mono);
+    font-size:12.5px;
+    color:var(--amber);
+    font-weight:700;
+    margin-bottom:8px;
+  }
+  .fallback-hint{
+    color:var(--muted);
+    font-size:13px;
+    line-height:1.5;
+    margin-bottom:10px;
+  }
+  .fallback-textarea{
+    width:100%;
+    min-height:120px;
+    background:var(--bg);
+    border:1px solid var(--border);
+    border-radius:8px;
+    color:var(--text);
+    font-family:var(--mono);
+    font-size:12.5px;
+    padding:10px 12px;
+    resize:vertical;
+  }
+  .fallback-actions{
+    display:flex;
+    gap:10px;
+    margin-top:10px;
+    align-items:center;
+    flex-wrap:wrap;
+  }
+  .fallback-copy-btn{
+    background:var(--amber);
+    color:#1a1305;
+    border:none;
+    border-radius:8px;
+    font-family:var(--mono);
+    font-size:12.5px;
+    font-weight:700;
+    padding:9px 14px;
+    cursor:pointer;
+  }
+  .fallback-copy-btn.done{background:var(--green);}
+  .fallback-status{
+    font-family:var(--mono);
+    font-size:11.5px;
+    color:var(--muted);
+  }
 </style>
 </head>
 <body>
@@ -245,6 +304,22 @@
     <button class="finish-btn" id="finishBtn">✅ Tahrirlashni tugatish</button>
   </div>
 
+  <div class="fallback-panel" id="fallbackPanel">
+    <div class="fallback-title">⚠️ Avtomatik yuborish ishlamadi — qo'lda yuboring</div>
+    <div class="fallback-hint">
+      Bu Telegram mijozida (masalan, eskiroq Telegram Desktop) sahifa botga
+      to'g'ridan-to'g'ri ma'lumot yubora olmadi. Hech narsa yo'qolmaydi:
+      pastdagi matnni nusxalab, botning shu shaxsiy chatiga (pastdagi
+      "Сообщение..." maydoniga) oddiy xabar sifatida yuboring — bot uni
+      xuddi avtomatik kelgandek qabul qiladi.
+    </div>
+    <textarea class="fallback-textarea" id="fallbackText" readonly></textarea>
+    <div class="fallback-actions">
+      <button class="fallback-copy-btn" id="fallbackCopyBtn">📋 Nusxa olish</button>
+      <span class="fallback-status" id="fallbackStatus"></span>
+    </div>
+  </div>
+
   <footer>4 та манба файлдан (01_Ulitsa &middot; 02_Tip_postroyki &middot; 03_Reagirovanie &middot; 04_Vskrytie) генерация қилинган &middot; барча қидирув браузерингизда, локал ишлайди</footer>
 </div>
 
@@ -269,12 +344,40 @@ const FIELDS = [
 //     to'g'ridan-to'g'ri xabar sifatida yetkaziladi
 
 const urlParams = new URLSearchParams(window.location.search);
-const CARD_ID = urlParams.get("card_id");
+
+// CARD_ID uchta xil yo'l bilan kelishi mumkin — qaysi biri orqali
+// ochilganidan qat'i nazar, sahifa to'g'ri ishlashi kerak:
+//   1) Direct Link Mini App (kanaldan bevosita ochilganda): Telegram
+//      buni Telegram.WebApp.initDataUnsafe.start_param'ga qo'yadi.
+//   2) Ba'zi mijozlar buni URL'ga "tgWebAppStartParam" query sifatida
+//      ham qo'shadi.
+//   3) Eski usul (botning shaxsiy chatidagi oddiy /start havolasi
+//      orqali ochilganda): oddiy "card_id"/"kts"/"fish" URL parametrlari.
+function _extractStartParam(){
+  try{
+    const sp = window.Telegram && window.Telegram.WebApp
+      && window.Telegram.WebApp.initDataUnsafe
+      && window.Telegram.WebApp.initDataUnsafe.start_param;
+    if (sp) return sp;
+  } catch(e){ /* e'tiborsiz */ }
+  const tgParam = urlParams.get("tgWebAppStartParam");
+  if (tgParam) return tgParam;
+  return null;
+}
+
+const _startParam = _extractStartParam();
+const CARD_ID = (_startParam ? _startParam.replace(/^edit_/, "") : null) || urlParams.get("card_id");
 const CTX_KTS = urlParams.get("kts");
 const CTX_FISH = urlParams.get("fish");
 
 const SELECTIONS = { ulitsa: null, tip: null, reag: null, vskr: null };
-const inTelegram = !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+const FIELD_RU_LABEL = { ulitsa: "Улица", tip: "Тип постройки", reag: "Реагирование", vskr: "Вскрытие" };
+// MUHIM: "initData" ba'zi Telegram mijozlarida (masalan Desktop'da) bo'sh
+// bo'lib qolishi mumkin, hatto HAQIQIY Web App sessiyasida ham — shu
+// sabab faqat funksiyaning O'ZI mavjudligini tekshiramiz, initData'ga
+// tayanmaymiz.
+const inTelegram = !!(window.Telegram && window.Telegram.WebApp
+  && typeof window.Telegram.WebApp.sendData === "function");
 
 function updateFinishBar(){
   const bar = document.getElementById("finishBar");
@@ -294,10 +397,69 @@ function showCardContext(){
     missingBox.style.display = "block";
     return;
   }
-  document.getElementById("ctxKts").textContent = CTX_KTS || "\u2014";
-  document.getElementById("ctxFish").textContent = CTX_FISH || "\u2014";
+  // Direct Link Mini App orqali ochilganda KTS/FISH kelmasligi mumkin
+  // (Telegram bu holatda faqat card_id'ni start_param sifatida uzatadi) —
+  // bu xato emas, shunchaki karta raqami bilan cheklangan kontekst.
+  document.getElementById("ctxKts").textContent = CTX_KTS || "(review kanalidagi kartaga qarang)";
+  document.getElementById("ctxFish").textContent = CTX_FISH || "(review kanalidagi kartaga qarang)";
   ctxBox.style.display = "block";
   updateFinishBar();
+}
+
+// Botning fallback (matnli) tahrirlash handleri shu formatni taniydi
+// (bot.py > handle_fallback_edit_text). Format o'zgarsa, ikkala tomonda
+// ham birga yangilanishi kerak.
+function buildFallbackText(){
+  const lines = [`EDIT_CARD: ${CARD_ID}`];
+  for (const key of ["ulitsa", "tip", "reag", "vskr"]){
+    lines.push(`${FIELD_RU_LABEL[key]}: ${SELECTIONS[key] || "\u2014"}`);
+  }
+  return lines.join("\n");
+}
+
+function showFallbackPanel(){
+  const panel = document.getElementById("fallbackPanel");
+  const textarea = document.getElementById("fallbackText");
+  const statusEl = document.getElementById("fallbackStatus");
+  textarea.value = buildFallbackText();
+  panel.classList.add("show");
+  statusEl.textContent = "";
+  // Avtomatik nusxalashga ham urinib ko'ramiz (ishlasa — operatorga bir
+  // qadam kam bo'ladi), lekin ishlamasa ham matn ko'rinib turadi va
+  // operator uni qo'lda belgilab (select) nusxalashi mumkin.
+  try{
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+  } catch(e){ /* e'tiborsiz — muhim emas */ }
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function copyFallbackText(){
+  const textarea = document.getElementById("fallbackText");
+  const btn = document.getElementById("fallbackCopyBtn");
+  const statusEl = document.getElementById("fallbackStatus");
+  textarea.focus();
+  textarea.select();
+
+  function marksCopied(){
+    btn.textContent = "\u2713 Nusxalandi";
+    btn.classList.add("done");
+    statusEl.textContent = "Endi shu matnni botga (pastdagi xabar maydoniga) yuboring.";
+    setTimeout(() => { btn.textContent = "\ud83d\udccb Nusxa olish"; btn.classList.remove("done"); }, 2000);
+  }
+
+  // Zamonaviy Clipboard API — mavjud bo'lsa shuni ishlatamiz.
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(textarea.value).then(marksCopied).catch(() => {
+      // Eski (fallback ichidagi fallback) usul — ba'zi eski WebView'larda kerak bo'ladi.
+      try{ document.execCommand("copy"); marksCopied(); }
+      catch(e){ statusEl.textContent = "Nusxalab bo'lmadi — matnni qo'lda belgilab (tanlab) nusxalang."; }
+    });
+  } else {
+    try{ document.execCommand("copy"); marksCopied(); }
+    catch(e){ statusEl.textContent = "Nusxalab bo'lmadi — matnni qo'lda belgilab (tanlab) nusxalang."; }
+  }
 }
 
 function finishEditing(){
@@ -306,24 +468,39 @@ function finishEditing(){
     alert("card_id yo'q \u2014 bu sahifa Telegram tugmasi orqali ochilishi kerak.");
     return;
   }
-  if (!inTelegram){
-    alert("Bu tugma faqat Telegram ilovasi ichida (Web App sifatida) ishlaydi. Iltimos, sahifani botdagi \u201c\ud83d\udcdd Tahrirlashni ochish\u201d tugmasi orqali oching.");
-    return;
+
+  const filled = Object.values(SELECTIONS).filter(Boolean).length;
+  if (filled < 4){
+    const ok = confirm(
+      `Diqqat: faqat ${filled}/4 maydon tanlangan. Baribir yuborishni davom ettirasizmi?`
+    );
+    if (!ok) return;
   }
-  btn.disabled = true;
-  btn.textContent = "\u23f3 Yuborilmoqda...";
-  try{
-    // Telegram'ning o'zi bu ma'lumotni botga "web_app_data" xabari
-    // sifatida yetkazadi — hech qanday tashqi server kerak emas.
-    window.Telegram.WebApp.sendData(JSON.stringify({ card_id: CARD_ID, ...SELECTIONS }));
-    btn.textContent = "\u2705 Yuborildi";
-    btn.classList.add("sent");
-    window.Telegram.WebApp.close();
-  } catch(e){
-    btn.disabled = false;
-    btn.textContent = "\u2705 Tahrirlashni tugatish";
-    alert("Yuborib bo'lmadi: " + e);
+
+  // 1-YO'L (asosiy, tezkor): Telegram.WebApp.sendData — ko'pchilik
+  // mijozlarda (mobil, yangi Desktop) bir bosishda ishlaydi.
+  if (inTelegram){
+    btn.disabled = true;
+    btn.textContent = "\u23f3 Yuborilmoqda...";
+    try{
+      window.Telegram.WebApp.sendData(JSON.stringify({ card_id: CARD_ID, ...SELECTIONS }));
+      btn.textContent = "\u2705 Yuborildi";
+      btn.classList.add("sent");
+      window.Telegram.WebApp.close();
+      return;
+    } catch(e){
+      // sendData mavjud, lekin chaqirilganda xato berdi — pastdagi
+      // 2-YO'L (zaxira)ga o'tamiz, operatorni "osilib" qoldirmaymiz.
+      btn.disabled = false;
+      btn.textContent = "\u2705 Tahrirlashni tugatish";
+    }
   }
+
+  // 2-YO'L (zaxira, HAR DOIM ishlaydi): sendData yo'q yoki xato berdi —
+  // operatorga tayyor matn ko'rsatamiz, u buni oddiy xabar sifatida
+  // botga yuboradi. Hech qanday ma'lumot yo'qolmaydi, faqat bitta qo'shimcha
+  // qadam (nusxalash + yuborish) talab qilinadi.
+  showFallbackPanel();
 }
 
 function normalize(s){
@@ -470,6 +647,7 @@ const grid = document.getElementById("grid");
 FIELDS.forEach(f => grid.appendChild(buildCard(f)));
 
 document.getElementById("finishBtn").addEventListener("click", finishEditing);
+document.getElementById("fallbackCopyBtn").addEventListener("click", copyFallbackText);
 if (window.Telegram && window.Telegram.WebApp){
   window.Telegram.WebApp.ready();
 }
